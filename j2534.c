@@ -233,6 +233,18 @@ int get_endpoints(libusb_device** devs, int cnt, const int vendor_id,
 	return 0;
 }
 
+/*
+ *  con and endpoint are globals that only PassThruOpen fills in, and
+ *  PassThruClose resets them to NULL. Every entry point below can still be
+ *  reached afterwards -- a client that ignores a failed Open, or retries a
+ *  read after a close, gets a NULL dereference instead of an error. Check
+ *  before touching them.
+ */
+static int device_ready(void)
+{
+	return con != NULL && con->dev_handle != NULL && endpoint != NULL;
+}
+
 long PassThruOpen(const void* pName, unsigned long* pDeviceID)
 {
 	/*
@@ -409,7 +421,7 @@ long PassThruClose(unsigned long DeviceID)
 	writeloghex(DeviceID);
 	writelog("\n");
 	int bytes_written, byte_read, r;
-	if (DeviceID != -1) {
+	if (DeviceID != -1 && device_ready()) {
 		int8_t* data = malloc(sizeof(data) * 80);
 		strcpy(data, "atz\r\n\0");
 
@@ -437,6 +449,9 @@ long PassThruClose(unsigned long DeviceID)
 long PassThruConnect(unsigned long DeviceID, unsigned long protocolID,
 		unsigned long flags, unsigned long baud, unsigned long* pChannelID)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  Establish a connection with a protocol channel.
 	 */
@@ -469,6 +484,9 @@ long PassThruConnect(unsigned long DeviceID, unsigned long protocolID,
 
 long PassThruDisconnect(unsigned long channelID)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  Terminate a connection with a protocol channel.
 	 */
@@ -493,6 +511,9 @@ long PassThruDisconnect(unsigned long channelID)
 long PassThruWriteMsgs(unsigned long ChannelID, const PASSTHRU_MSG* pMsg,
 		unsigned long* pNumMsgs, unsigned long timeInterval)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  Write message(s) to a protocol channel.
 	 */
@@ -556,6 +577,9 @@ long PassThruStopPeriodicMsg(unsigned long ChannelID, unsigned long msgID)
 long PassThruReadMsgs(unsigned long ChannelID, PASSTHRU_MSG* pMsg,
 		unsigned long* pNumMsgs, unsigned long Timeout)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  Read message(s) from a protocol channel.
 	 */
@@ -808,6 +832,9 @@ long PassThruStartMsgFilter(unsigned long ChannelID, unsigned long FilterType,
 		const PASSTHRU_MSG* pMaskMsg, const PASSTHRU_MSG* pPatternMsg,
 		const PASSTHRU_MSG* pFlowControlMsg, unsigned long* pMsgID)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  Start filtering incoming messages on a protocol channel.
 	 */
@@ -871,6 +898,12 @@ long PassThruStartMsgFilter(unsigned long ChannelID, unsigned long FilterType,
 	data[bytes_read] = '\0';
 	int8_t* word = strtok(data, DELIMITERS);
 	word = strtok(NULL, DELIMITERS);
+	if (word == NULL)	// wedged device answers with garbage; atol(NULL) segfaults
+	{
+		writelog("EndStartMsgFilter (bad device response)\n");
+		free(data);
+		return 7;	// ERR_FAILED
+	}
 	*pMsgID = atol(word);
 
 	free(data);
@@ -881,6 +914,9 @@ long PassThruStartMsgFilter(unsigned long ChannelID, unsigned long FilterType,
 
 long PassThruStopMsgFilter(unsigned long ChannelID, unsigned long msgID)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  Stops filtering incoming messages on a protocol channel.
 	 */
@@ -917,6 +953,9 @@ long PassThruSetProgrammingVoltage(unsigned long DeviceID,
 long PassThruReadVersion(unsigned long DeviceID, char* pFirmwareVersion,
 		char* pDllVersion, char* pApiVersion)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  Reads the version information for the DLL and API.
 	 */
@@ -956,6 +995,9 @@ long PassThruGetLastError(char* pErrorDescription)
 long PassThruIoctl(unsigned long ChannelID, unsigned long ioctlID,
 		const void* pInput, void* pOutput)
 {
+	if (!device_ready())
+		return 8;	// ERR_DEVICE_NOT_CONNECTED
+
 	/*
 	 *  General I/O control functions for reading and writing
 	 *  protocol configuration parameters (e.g. initialization,
@@ -988,10 +1030,10 @@ long PassThruIoctl(unsigned long ChannelID, unsigned long ioctlID,
 
 			int8_t* word = strtok(data, DELIMITERS);
 			word = strtok(NULL, DELIMITERS);
-			if (cfgitem->Parameter == atol(word))
+			if (word != NULL && cfgitem->Parameter == atol(word))
 			{
 				word = strtok(NULL, DELIMITERS);
-				cfgitem->Value = atol(word);
+				cfgitem->Value = (word == NULL) ? 0 : atol(word);
 			}
 
 			writelog("\t\tConfigItem(p,v):\t");
@@ -1038,10 +1080,10 @@ long PassThruIoctl(unsigned long ChannelID, unsigned long ioctlID,
 
 		int8_t* word = strtok(data, DELIMITERS);
 		word = strtok(NULL, DELIMITERS);
-		if (pin == atol(word))
+		if (word != NULL && pin == atol(word))
 		{
 			word = strtok(NULL, DELIMITERS);
-			*vBatt = atol(word);
+			*vBatt = (word == NULL) ? 0 : atol(word);
 		}
 		writelog("\t\tPin 16 Voltage:\t");
 		writelognumber((int)*vBatt);
